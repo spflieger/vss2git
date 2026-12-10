@@ -319,63 +319,92 @@ namespace Hpdi.Vss2Git
                     var stdoutReader = new AsyncLineReader(process.StandardOutput.BaseStream);
                     var stderrReader = new AsyncLineReader(process.StandardError.BaseStream);
 
-                    var activityEvent = new ManualResetEvent(false);
-                    EventHandler activityHandler = delegate { activityEvent.Set(); };
-                    process.Exited += activityHandler;
-                    stdoutReader.DataReceived += activityHandler;
-                    stderrReader.DataReceived += activityHandler;
-
-                    var stdoutBuffer = new StringBuilder();
-                    var stderrBuffer = new StringBuilder();
-                    while (true)
+                    using (var activityEvent = new ManualResetEvent(false))
                     {
-                        activityEvent.Reset();
-
-                        while (true)
+                        var activityLock = new object();
+                        var listening = true;
+                        EventHandler activityHandler = delegate
                         {
-                            string line = stdoutReader.ReadLine();
-                            if (line != null)
+                            lock (activityLock)
                             {
-                                line = line.TrimEnd();
-                                if (stdoutBuffer.Length > 0)
+                                if (listening)
                                 {
-                                    stdoutBuffer.AppendLine();
+                                    activityEvent.Set();
                                 }
-                                stdoutBuffer.Append(line);
-                                logger.Write('>');
                             }
-                            else
+                        };
+                        process.Exited += activityHandler;
+                        stdoutReader.DataReceived += activityHandler;
+                        stderrReader.DataReceived += activityHandler;
+
+                        try
+                        {
+                            process.EnableRaisingEvents = true;
+                            var stdoutBuffer = new StringBuilder();
+                            var stderrBuffer = new StringBuilder();
+                            while (true)
                             {
-                                line = stderrReader.ReadLine();
-                                if (line != null)
+                                activityEvent.Reset();
+
+                                while (true)
                                 {
-                                    line = line.TrimEnd();
-                                    if (stderrBuffer.Length > 0)
+                                    string line = stdoutReader.ReadLine();
+                                    if (line != null)
                                     {
-                                        stderrBuffer.AppendLine();
+                                        line = line.TrimEnd();
+                                        if (stdoutBuffer.Length > 0)
+                                        {
+                                            stdoutBuffer.AppendLine();
+                                        }
+                                        stdoutBuffer.Append(line);
+                                        logger.Write('>');
                                     }
-                                    stderrBuffer.Append(line);
-                                    logger.Write('!');
+                                    else
+                                    {
+                                        line = stderrReader.ReadLine();
+                                        if (line != null)
+                                        {
+                                            line = line.TrimEnd();
+                                            if (stderrBuffer.Length > 0)
+                                            {
+                                                stderrBuffer.AppendLine();
+                                            }
+                                            stderrBuffer.Append(line);
+                                            logger.Write('!');
+                                        }
+                                        else
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    logger.WriteLine(line);
                                 }
-                                else
+
+                                if (process.HasExited && stdoutReader.IsDrained && stderrReader.IsDrained)
                                 {
                                     break;
                                 }
+
+                                activityEvent.WaitOne();
                             }
-                            logger.WriteLine(line);
-                        }
 
-                        if (process.HasExited)
+                            stdout = stdoutBuffer.ToString();
+                            stderr = stderrBuffer.ToString();
+                            return process.ExitCode;
+                        }
+                        finally
                         {
-                            break;
+                            // A callback may already have captured the handler when
+                            // it is detached. Stop it from using the disposed event.
+                            lock (activityLock)
+                            {
+                                listening = false;
+                            }
+                            process.Exited -= activityHandler;
+                            stdoutReader.DataReceived -= activityHandler;
+                            stderrReader.DataReceived -= activityHandler;
                         }
-
-                        activityEvent.WaitOne(1000);
                     }
-
-                    stdout = stdoutBuffer.ToString();
-                    stderr = stderrBuffer.ToString();
-                    return process.ExitCode;
                 }
             }
             catch (FileNotFoundException e)

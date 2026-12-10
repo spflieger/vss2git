@@ -51,6 +51,19 @@ namespace Hpdi.Vss2Git
             get { return endOfFile; }
         }
 
+        // EOF alone does not mean the consumer has read all buffered text.
+        public bool IsDrained
+        {
+            get
+            {
+                lock (readBuffer)
+                {
+                    return endOfFile && undecodedBytes == 0 &&
+                        copyOffset == copyLimit && lineBuilder.Length == 0;
+                }
+            }
+        }
+
         public event EventHandler DataReceived;
 
         public AsyncLineReader(Stream stream)
