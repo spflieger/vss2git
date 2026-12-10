@@ -254,10 +254,24 @@ namespace Hpdi.Vss2Git
                     break;
                 }
 
-                AbortRetryIgnore(delegate
+                if (!AbortRetryIgnore(delegate
                 {
                     needCommit |= ReplayRevision(pathMapper, revision, git, labels);
-                });
+                }))
+                {
+                    // Retry keeps the batch; Ignore/Abort must not leave a
+                    // failed batch blocking every later revision.
+                    git.ClearPendingAdds();
+                }
+            }
+            if (needCommit && !workQueue.IsAborting)
+            {
+                // Handle deferred staging errors before committing. Ignoring
+                // one must not skip the commit for other successful writes.
+                if (!AbortRetryIgnore(git.FlushPendingAdds))
+                {
+                    git.ClearPendingAdds();
+                }
             }
             return needCommit;
         }
@@ -267,6 +281,14 @@ namespace Hpdi.Vss2Git
         {
             var needCommit = false;
             var actionType = revision.Action.Type;
+            // Flush while the old paths still exist, before changing mappings
+            // or performing filesystem-only deletes and directory moves.
+            if (actionType == VssActionType.Delete || actionType == VssActionType.Destroy ||
+                actionType == VssActionType.Rename || actionType == VssActionType.MoveFrom ||
+                actionType == VssActionType.MoveTo)
+            {
+                git.FlushPendingAdds();
+            }
             if (revision.Item.IsProject)
             {
                 // note that project path (and therefore target path) can be
@@ -544,10 +566,9 @@ namespace Hpdi.Vss2Git
                     {
                         // write current rev to working path
                         int version = pathMapper.GetFileVersion(target.PhysicalName);
-                        if (WriteRevisionTo(target.PhysicalName, version, targetPath))
+                        if (WriteRevisionTo(target.PhysicalName, version, targetPath, git))
                         {
-                            // add file explicitly, so it is visible to subsequent git operations
-                            git.Add(targetPath);
+                            git.QueueAdd(targetPath);
                             needCommit = true;
                         }
                     }
@@ -576,12 +597,15 @@ namespace Hpdi.Vss2Git
         private bool CommitChangeset(GitWrapper git, Changeset changeset)
         {
             var result = false;
-            AbortRetryIgnore(delegate
+            if (!AbortRetryIgnore(delegate
             {
                 result = git.AddAll() &&
                     git.Commit(changeset.User, GetEmail(changeset.User),
                     changeset.Comment ?? DefaultComment, changeset.DateTime);
-            });
+            }))
+            {
+                git.ClearPendingAdds();
+            }
             return result;
         }
 
@@ -668,18 +692,18 @@ namespace Hpdi.Vss2Git
             foreach (string path in paths)
             {
                 logger.WriteLine("{0}: {1} revision {2}", path, actionType, version);
-                if (WriteRevisionTo(physicalName, version, path))
+                if (WriteRevisionTo(physicalName, version, path, git))
                 {
-                    // add file explicitly, so it is visible to subsequent git operations
-                    git.Add(path);
+                    git.QueueAdd(path);
                     needCommit = true;
                 }
             }
             return needCommit;
         }
 
-        private bool WriteRevisionTo(string physical, int version, string destPath)
+        private bool WriteRevisionTo(string physical, int version, string destPath, GitWrapper git)
         {
+            git.BeforeWrite(destPath);
             VssFile item;
             VssFileRevision revision;
             Stream contents;

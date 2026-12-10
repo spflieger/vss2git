@@ -36,6 +36,12 @@ namespace Hpdi.Vss2Git
         private string gitInitialArguments = null;
         private bool shellQuoting = false;
         private Encoding commitEncoding = Encoding.UTF8;
+        private readonly List<string> pendingAdds = new List<string>();
+        private readonly HashSet<string> pendingAddPaths = new HashSet<string>(StringComparer.Ordinal);
+        private int pendingAddLength;
+
+        // Leave room for the executable and quoting even when using git.cmd.
+        private const int MaxPendingAddLength = 4096;
 
         public TimeSpan ElapsedTime
         {
@@ -127,6 +133,7 @@ namespace Hpdi.Vss2Git
 
         public bool AddAll()
         {
+            FlushPendingAdds();
             var startInfo = GetStartInfo("add -A");
 
             // add fails if there are no files (directories don't count)
@@ -135,12 +142,63 @@ namespace Hpdi.Vss2Git
 
         public void Remove(string path, bool recursive)
         {
+            FlushPendingAdds();
             GitExec("rm " + (recursive ? "-r " : "") + "-- " + Quote(path));
         }
 
         public void Move(string sourcePath, string destPath)
         {
+            FlushPendingAdds();
             GitExec("mv -- " + Quote(sourcePath) + " " + Quote(destPath));
+        }
+
+        public void QueueAdd(string path)
+        {
+            if (pendingAddPaths.Contains(path))
+            {
+                return;
+            }
+
+            var argumentLength = Quote(path).Length + 1;
+            if (pendingAddLength + argumentLength > MaxPendingAddLength)
+            {
+                FlushPendingAdds();
+            }
+            pendingAdds.Add(path);
+            pendingAddPaths.Add(path);
+            pendingAddLength += argumentLength;
+        }
+
+        public void FlushPendingAdds()
+        {
+            if (pendingAdds.Count == 0)
+            {
+                return;
+            }
+            if (!Add(pendingAdds))
+            {
+                throw new IOException("Unable to stage pending files");
+            }
+
+            // Retain the batch if Git throws, so Retry can stage it again.
+            ClearPendingAdds();
+        }
+
+        public void ClearPendingAdds()
+        {
+            pendingAdds.Clear();
+            pendingAddPaths.Clear();
+            pendingAddLength = 0;
+        }
+
+        public void BeforeWrite(string path)
+        {
+            var name = Path.GetFileName(path);
+            if (name.Equals(".gitignore", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals(".gitattributes", StringComparison.OrdinalIgnoreCase))
+            {
+                FlushPendingAdds();
+            }
         }
 
         class TempFile : IDisposable
