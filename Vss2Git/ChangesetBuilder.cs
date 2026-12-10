@@ -65,10 +65,9 @@ namespace Hpdi.Vss2Git
                 LogStatus(work, "Building changesets");
 
                 var stopwatch = Stopwatch.StartNew();
-                var pendingChangesByUser = new Dictionary<string, Changeset>();
+                Changeset pendingChange = null;
                 foreach (var dateEntry in revisionAnalyzer.SortedRevisions)
                 {
-                    var dateTime = dateEntry.Key;
                     foreach (Revision revision in dateEntry.Value)
                     {
                         // determine target of project revisions
@@ -89,22 +88,15 @@ namespace Hpdi.Vss2Git
                         // since Share always precedes Branch)
                         var nonconflicting = creating || (actionType == VssActionType.Share);
 
-                        // look up the pending change for user of this revision
-                        // and flush changes past time threshold
-                        var pendingUser = revision.User;
-                        Changeset pendingChange = null;
-                        LinkedList<string> flushedUsers = null;
-                        foreach (var userEntry in pendingChangesByUser)
+                        if (pendingChange != null)
                         {
-                            var user = userEntry.Key;
-                            var change = userEntry.Value;
-
-                            // flush change if file conflict or past time threshold
-                            var flush = false;
-                            var timeDiff = revision.DateTime - change.DateTime;
-                            if (timeDiff > anyCommentThreshold)
+                            // A changeset must be a contiguous run of revisions.
+                            // Never keep one user's changes open across another user.
+                            var flush = pendingChange.User != revision.User;
+                            var timeDiff = revision.DateTime - pendingChange.DateTime;
+                            if (!flush && timeDiff > anyCommentThreshold)
                             {
-                                if (HasSameComment(revision, change.Revisions.Last.Value))
+                                if (HasSameComment(revision, pendingChange.Revisions.Last.Value))
                                 {
                                     string message;
                                     if (timeDiff < sameCommentThreshold)
@@ -124,7 +116,7 @@ namespace Hpdi.Vss2Git
                                     flush = true;
                                 }
                             }
-                            else if (!nonconflicting && change.TargetFiles.Contains(targetFile))
+                            else if (!flush && !nonconflicting && pendingChange.TargetFiles.Contains(targetFile))
                             {
                                 logger.WriteLine("NOTE: Splitting changeset due to file conflict on {0}:",
                                     targetFile);
@@ -133,32 +125,16 @@ namespace Hpdi.Vss2Git
 
                             if (flush)
                             {
-                                AddChangeset(change);
-                                if (flushedUsers == null)
-                                {
-                                    flushedUsers = new LinkedList<string>();
-                                }
-                                flushedUsers.AddLast(user);
-                            }
-                            else if (user == pendingUser)
-                            {
-                                pendingChange = change;
-                            }
-                        }
-                        if (flushedUsers != null)
-                        {
-                            foreach (string user in flushedUsers)
-                            {
-                                pendingChangesByUser.Remove(user);
+                                AddChangeset(pendingChange);
+                                pendingChange = null;
                             }
                         }
 
-                        // if no pending change for user, create a new one
+                        // Start a new change after a user switch, timeout or conflict.
                         if (pendingChange == null)
                         {
                             pendingChange = new Changeset();
-                            pendingChange.User = pendingUser;
-                            pendingChangesByUser[pendingUser] = pendingChange;
+                            pendingChange.User = revision.User;
                         }
 
                         // update the time of the change based on the last revision
@@ -193,10 +169,9 @@ namespace Hpdi.Vss2Git
                     }
                 }
 
-                // flush all remaining changes
-                foreach (var change in pendingChangesByUser.Values)
+                if (pendingChange != null)
                 {
-                    AddChangeset(change);
+                    AddChangeset(pendingChange);
                 }
                 stopwatch.Stop();
 
