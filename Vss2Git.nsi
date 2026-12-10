@@ -58,12 +58,12 @@ ShowUnInstDetails show
 Function .onInit
   !insertmacro MULTIUSER_INIT
   ClearErrors
-  ReadRegStr $1 HKLM "SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5" "InstallPath"
-  IfErrors 0 continue
-  ReadRegStr $1 HKLM "SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" "InstallPath"
-  IfErrors 0 continue
+  ReadRegDWORD $1 HKLM "SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full" "Release"
+  IfErrors missing_framework
+  IntCmp $1 528040 continue missing_framework continue
+missing_framework:
   MessageBox MB_YESNO|MB_ICONQUESTION \
-    "Microsoft .NET Framework 3.5 or later is required but not detected. Continue installation?" IDYES continue
+    "Microsoft .NET Framework 4.8 or later is required but not detected. Continue installation?" IDYES continue
   Abort
 continue:
 FunctionEnd
